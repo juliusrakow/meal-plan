@@ -1,0 +1,37 @@
+# Weekly export, encrypted because artifacts of a public repository can be downloaded by others.
+# Reading the data also counts as activity, which helps keep a free Supabase project from pausing.
+name: Backup
+on:
+  schedule:
+    - cron: '17 3 * * 1,4'
+  workflow_dispatch:
+permissions: {}
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    env:
+      URL: ${{ vars.VITE_SUPABASE_URL }}
+      KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+      PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+    steps:
+      - name: Export and encrypt
+        run: |
+          set -euo pipefail
+          test -n "$KEY" && test -n "$PASSPHRASE" || { echo "Backup secrets are not set (see docs/SETUP.md)"; exit 1; }
+          echo '[]' > records.json
+          offset=0
+          while :; do
+            curl --fail --silent --show-error "$URL/rest/v1/records?select=*&order=seq&limit=500&offset=$offset" -H "apikey: $KEY" -o page.json
+            n=$(jq length page.json)
+            test "$n" -gt 0 || break
+            jq -s '.[0] + .[1]' records.json page.json > all.json && mv all.json records.json
+            offset=$((offset + n))
+          done
+          echo "Records: $(jq length records.json)"
+          gpg --batch --symmetric --cipher-algo AES256 --passphrase-fd 0 -o backup.json.gpg records.json <<< "$PASSPHRASE"
+          rm records.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: backup
+          path: backup.json.gpg
+          retention-days: 90
